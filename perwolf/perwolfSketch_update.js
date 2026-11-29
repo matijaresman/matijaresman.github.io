@@ -3,6 +3,7 @@ let fSize = 200;
 let outline = 1;
 let msg = 'Welcome :)';
 let fontPath;
+let fontName = 'Fanwood'; // file name of the current font, without extension (used in the SVG file name)
 let noiseScale = 1;
 let noiseStrength = 50;
 
@@ -95,7 +96,18 @@ function updateCanvasSize() {
 }
 
 function saveIMG() {
-    save('perwolf.svg');
+    const pad = (value, digits) => String(Math.round(Number(value))).padStart(digits, '0');
+    save(
+        `Perwolf-${fontName}` +
+        `-fSize_${pad(fSize, 3)}` +
+        `-outline_${pad(outline, 2)}` +
+        `-noiseScale_${pad(noiseScale, 3)}` +
+        `-noiseStrength_${pad(noiseStrength, 3)}.svg`
+    );
+}
+
+function fileBaseName(fileName) {
+    return fileName.replace(/\.[^.]+$/, '');
 }
 
 function handleFile(file) {
@@ -108,6 +120,7 @@ function handleFile(file) {
                     alert('Font could not be loaded: ' + err);
                 } else {
                     font = f;
+                    fontName = fileBaseName(file.name);
                     console.log('uploaded font ready');
                     updateText();
                 }
@@ -162,6 +175,7 @@ document.addEventListener("DOMContentLoaded", function() {
                         alert('Font could not be loaded: ' + err);
                     } else {
                         font = f;
+                        fontName = fileBaseName(file.name);
                         console.log('font ready');
                         updateText();
                     }
@@ -297,6 +311,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         alert('Font could not be loaded: ' + err);
                     } else {
                         font = f;
+                        fontName = fileBaseName(file.name);
                         console.log('font ready');
                         updateText();
                     }
