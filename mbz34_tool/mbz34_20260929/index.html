@@ -126,6 +126,24 @@
       border: 1px solid #333;
     }
 
+    /* Align-to-canvas buttons (three equal buttons in one row) */
+    #panel .align-buttons {
+      display: flex;
+      gap: 4px;
+    }
+
+    #panel .align-buttons button {
+      flex: 1;
+      padding: 3px 0;
+    }
+
+    /* The box's current alignment */
+    #panel .align-buttons button.align-active {
+      background: #24344a;
+      border-color: #5a9fff;
+      color: #fff;
+    }
+
     #panel .field-label input.val-input:focus {
       outline: none;
       border-color: #5a7fb0;

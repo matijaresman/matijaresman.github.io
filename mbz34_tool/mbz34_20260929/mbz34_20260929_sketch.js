@@ -141,6 +141,7 @@ function createBox(overrides) {
       fontSize: 260,
       lineHeight: 300,
       offsetX: 80,
+      align: "left", // "left" | "center" | "right": X is the left edge, the middle or the right edge of the text
       offsetY: 129,
       kerning: 0,
 
@@ -824,6 +825,28 @@ function buildLayoutSectionForBox(box, parent) {
   row = fieldRow(parent);
   sliderField(row, "X", -1440, canvasW, box.offsetX, 1, (v) => (box.offsetX = v));
   sliderField(row, "Y", -1080, canvasH, box.offsetY, 1, (v) => (box.offsetY = v));
+
+  // Align to canvas: moves X to the left margin, the canvas centre or the right margin, and makes X
+  // the text's left edge, middle or right edge. Dragging X afterwards keeps that alignment.
+  const alignWrap = createDiv("").parent(parent);
+  alignWrap.addClass("field");
+  fieldLabel(alignWrap, "Align to canvas");
+  const alignRow = createDiv("").parent(alignWrap);
+  alignRow.addClass("align-buttons");
+  const aligns = [
+    ["Left", "left", () => margins.left],
+    ["Center", "center", () => canvasW / 2],
+    ["Right", "right", () => canvasW - margins.right],
+  ];
+  for (const [label, align, x] of aligns) {
+    const btn = createButton(label).parent(alignRow);
+    if ((box.align || "left") === align) btn.addClass("align-active");
+    btn.mousePressed(() => {
+      box.align = align;
+      box.offsetX = Math.round(x());
+      renderBoxSettingsUI();
+    });
+  }
   sliderField(parent, "Kerning", -500, 1000, box.kerning, 1, (v) => (box.kerning = v));
 }
 
@@ -1077,7 +1100,7 @@ function layoutBoxGlyphs(box, font) {
   for (const line of lines) {
     if (line.length > 0) {
       const infos = shapeText(box, font, line);
-      let x = box.offsetX;
+      let x = box.offsetX - lineWidth(infos, trackingPx) * ALIGN_SHIFT[box.align || "left"];
       for (const g of infos) {
         placed.push({ codepoint: g.codepoint, originX: x + g.xOffset, originY: y - g.yOffset });
         x += g.xAdvance + trackingPx;
@@ -1125,6 +1148,15 @@ function buildBoxContours(box, t) {
   return applySoundCircles(box, quiet, loud, extents);
 }
 
+const ALIGN_SHIFT = { left: 0, center: 0.5, right: 1 };
+
+// Width of a shaped line, without the tracking after its last letter:
+function lineWidth(infos, trackingPx) {
+  let w = 0;
+  for (const g of infos) w += g.xAdvance + trackingPx;
+  return infos.length ? w - trackingPx : 0;
+}
+
 function measureTextWidth(box, font, text) {
   if (!text) return 0;
   const infos = shapeText(box, font, text);
@@ -1153,8 +1185,14 @@ function wrapParagraph(box, font, paragraph, maxWidth) {
   return lines;
 }
 
+// Lines wrap where they'd run off the canvas: right of X for left-aligned text, left of X for
+// right-aligned text, and on whichever side is closer for centred text.
 function getWrappedLines(box, font) {
-  const maxWidth = Math.max(20, canvasW - box.offsetX - WRAP_RIGHT_PADDING);
+  const room =
+    box.align === "right" ? box.offsetX :
+    box.align === "center" ? 2 * Math.min(box.offsetX, canvasW - box.offsetX) :
+    canvasW - box.offsetX;
+  const maxWidth = Math.max(20, room - WRAP_RIGHT_PADDING);
   const paragraphs = box.uiText.split("\n");
   let result = [];
   for (const p of paragraphs) {
@@ -2601,6 +2639,8 @@ async function applyLayout(s) {
       if (Number.isInteger(sb.id) && sb.id > 0 && !usedIds.has(sb.id)) b.id = sb.id;
       else b.id = 0;
       if (b.id) usedIds.add(b.id);
+
+      if (!(b.align in ALIGN_SHIFT)) b.align = "left";
 
       // Axis values for the font that is loaded now, kept inside its ranges:
       applyDefaultAxesToBox(b);
