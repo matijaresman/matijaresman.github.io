@@ -515,7 +515,7 @@ function buildGlobalControls() {
   section("Background image");
   const imgFileWrap = createDiv("").parent(panelEl);
   imgFileWrap.addClass("field");
-  fieldLabel(imgFileWrap, "Image file (replaces the current one)");
+  fieldLabel(imgFileWrap, "Image file");
   const imgInput = createFileInput((file) => {
     if (file && file.type === "image" && file.data) loadBgImage(file.data, file.name);
   }).parent(imgFileWrap);
