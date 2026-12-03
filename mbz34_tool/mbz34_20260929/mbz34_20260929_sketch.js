@@ -71,6 +71,12 @@ let cancelFrameExport = false;
 let statusEl, timeSlider, playButton, scrubLabel;
 
 let overlapMaskCanvas, overlapMaskCtx;
+
+// Background image (one at a time), drawn over the background color and under the text.
+// It always covers the whole canvas: scale 1 = just big enough, position -100..100 % pans across
+// the part that sticks out (0 = centred).
+let bgImage = { img: null, dataUrl: null, name: "", opacity: 100, scale: 1, x: 0, y: 0 };
+let bgImageUIEl;
 let guidesControlsEl;
 
 let boxes = [];
@@ -505,6 +511,18 @@ function buildGlobalControls() {
   });
   zoomSliderEl = sliderField(panelEl, "Zoom (centered, x)", 1, 5, zoom, 0.01, (v) => (zoom = v));
 
+  // Background image:
+  section("Background image");
+  const imgFileWrap = createDiv("").parent(panelEl);
+  imgFileWrap.addClass("field");
+  fieldLabel(imgFileWrap, "Image file (replaces the current one)");
+  const imgInput = createFileInput((file) => {
+    if (file && file.type === "image" && file.data) loadBgImage(file.data, file.name);
+  }).parent(imgFileWrap);
+  imgInput.attribute("accept", "image/*");
+  bgImageUIEl = createDiv("").parent(panelEl);
+  buildBgImageControls();
+
   // Audio:
   section("Audio");
   audioStatusEl = createDiv("No audio loaded -- reactive axes will stay flat.");
@@ -604,6 +622,70 @@ function buildGlobalControls() {
   createButton("Save as SVG").parent(svgWrap).addClass("full-btn").mousePressed(exportSVG);
   createButton("Export PNG sequence").parent(panelEl).addClass("full-btn").mousePressed(exportPNGSequence);
   createButton("Export MP4 (no audio)").parent(panelEl).addClass("full-btn").mousePressed(exportMP4);
+}
+
+// Background image:
+
+function loadBgImage(dataUrl, name) {
+  const img = new Image();
+  img.onload = () => {
+    bgImage = { img, dataUrl, name, opacity: 100, scale: 1, x: 0, y: 0 };
+    buildBgImageControls();
+  };
+  img.onerror = () => statusEl.html(`Could not load the image ${name}.`);
+  img.src = dataUrl;
+}
+
+function buildBgImageControls() {
+  bgImageUIEl.html("");
+  if (!bgImage.img) {
+    createDiv("No image loaded.").addClass("status").parent(bgImageUIEl);
+    return;
+  }
+  const row = fieldRow(bgImageUIEl);
+  const nameWrap = createDiv("").parent(row);
+  nameWrap.addClass("field");
+  createDiv(`${bgImage.name} (${bgImage.img.naturalWidth} × ${bgImage.img.naturalHeight})`).addClass("status").parent(nameWrap);
+  const removeWrap = createDiv("").parent(row);
+  removeWrap.addClass("field");
+  createButton("Remove image")
+    .addClass("full-btn")
+    .parent(removeWrap)
+    .mousePressed(() => {
+      bgImage = { img: null, dataUrl: null, name: "", opacity: 100, scale: 1, x: 0, y: 0 };
+      buildBgImageControls();
+    });
+
+  sliderField(bgImageUIEl, "Opacity (%)", 0, 100, bgImage.opacity, 1, (v) => (bgImage.opacity = v));
+  sliderField(bgImageUIEl, "Scale (x)", 1, 5, bgImage.scale, 0.01, (v) => (bgImage.scale = v));
+  const posRow = fieldRow(bgImageUIEl);
+  sliderField(posRow, "Position X (%)", -100, 100, bgImage.x, 1, (v) => (bgImage.x = v));
+  sliderField(posRow, "Position Y (%)", -100, 100, bgImage.y, 1, (v) => (bgImage.y = v));
+}
+
+// Where the image goes on the canvas (in canvas pixels), keeping its aspect ratio:
+function bgImageRect() {
+  const iw = bgImage.img.naturalWidth;
+  const ih = bgImage.img.naturalHeight;
+  const s = Math.max(canvasW / iw, canvasH / ih) * bgImage.scale;
+  const w = iw * s;
+  const h = ih * s;
+  return {
+    x: (canvasW - w) / 2 + (bgImage.x / 100) * ((w - canvasW) / 2),
+    y: (canvasH - h) / 2 + (bgImage.y / 100) * ((h - canvasH) / 2),
+    w,
+    h,
+  };
+}
+
+function drawBgImage(ctx) {
+  if (!bgImage.img || bgImage.opacity <= 0) return;
+  const r = bgImageRect();
+  ctx.save();
+  ctx.globalAlpha = bgImage.opacity / 100;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(bgImage.img, r.x, r.y, r.w, r.h);
+  ctx.restore();
 }
 
 // Canvas size:
@@ -1563,9 +1645,11 @@ function renderFrame() {
   if (transparentBg) clear();
   else background(bgColor);
 
+  const ctx = drawingContext;
+  drawBgImage(ctx);
+
   if (!hbFace) return;
 
-  const ctx = drawingContext;
   ctx.save();
   ctx.translate(canvasW / 2, canvasH / 2);
   ctx.scale(zoom, zoom);
@@ -1836,6 +1920,15 @@ function opsToSVGD(ops) {
   return ops.map((op) => opToSVGPart(op.type, op.pts)).join(" ");
 }
 
+function svgBgImage() {
+  if (!bgImage.img || bgImage.opacity <= 0) return "";
+  const r = bgImageRect();
+  return (
+    `  <image href="${bgImage.dataUrl}" x="${r.x.toFixed(2)}" y="${r.y.toFixed(2)}" ` +
+    `width="${r.w.toFixed(2)}" height="${r.h.toFixed(2)}" opacity="${bgImage.opacity / 100}" preserveAspectRatio="none"/>\n`
+  );
+}
+
 function exportSVG() {
   if (!hbFace) return;
 
@@ -1877,6 +1970,7 @@ function exportSVG() {
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${canvasW}" height="${canvasH}">\n` +
     (transparentBg ? "" : `  <rect width="100%" height="100%" fill="${bgColor}"/>\n`) +
+    svgBgImage() +
     `  <g transform="translate(${cx} ${cy}) scale(${zoom}) translate(${-cx} ${-cy})">\n` +
     `    ${shapes.join("\n    ")}\n` +
     `  </g>\n` +
