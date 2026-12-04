@@ -57,6 +57,7 @@ let currentT = 0;
 let fps = 30;
 
 // MP4 export:
+const MP4_MAX_SECONDS = 20;
 let exportingVideo = false;
 let cancelVideoExport = false;
 
@@ -64,7 +65,7 @@ let cancelVideoExport = false;
 const SIM_RATE = 60; // sound smoothing runs at the live draw rate so exports animate like the preview
 let exportingFrames = false;
 let exportStart = 0; // seconds
-let exportEnd = FALLBACK_DURATION;
+let exportEnd = Math.min(MP4_MAX_SECONDS, FALLBACK_DURATION);
 let exportRangeEl;
 let cancelFrameExport = false;
 
@@ -371,9 +372,8 @@ function sliderField(parent, name, min, max, val, step, onChange) {
   });
   s = createSlider(min, max, val, step).parent(wrap);
   s.input(() => {
-    const v = s.value();
-    onChange(v);
-    label.sync(v);
+    onChange(s.value());
+    label.sync(s.value()); // onChange may have corrected the slider (e.g. a clamped value)
   });
   return s;
 }
@@ -621,7 +621,7 @@ function buildGlobalControls() {
   svgWrap.addClass("field");
   createButton("Save as SVG").parent(svgWrap).addClass("full-btn").mousePressed(exportSVG);
   createButton("Export PNG sequence").parent(panelEl).addClass("full-btn").mousePressed(exportPNGSequence);
-  createButton("Export MP4 (no audio)").parent(panelEl).addClass("full-btn").mousePressed(exportMP4);
+  createButton("Export MP4 (with audio)").parent(panelEl).addClass("full-btn").mousePressed(exportMP4);
 }
 
 // Background image:
@@ -1577,7 +1577,7 @@ function updateTimelineRange() {
   const dur = audioLoaded ? audioDuration : FALLBACK_DURATION;
   timeSlider.elt.max = dur;
   exportStart = 0;
-  exportEnd = dur;
+  exportEnd = Math.min(MP4_MAX_SECONDS, dur);
   buildExportRangeControls();
 }
 
@@ -1586,8 +1586,20 @@ function buildExportRangeControls() {
   const dur = audioLoaded ? audioDuration : FALLBACK_DURATION;
   exportRangeEl.html("");
   const row = fieldRow(exportRangeEl);
-  sliderField(row, "Export from (s)", 0, dur, exportStart, 0.01, (v) => (exportStart = v));
-  sliderField(row, "Export to (s)", 0, dur, exportEnd, 0.01, (v) => (exportEnd = v));
+  const round = (v) => Math.round(v * 100) / 100;
+  let toSlider;
+  // Moving "from" drags "to" along, keeping the span (as far as the track allows):
+  sliderField(row, "Export from (s)", 0, dur, exportStart, 0.01, (v) => {
+    const span = exportEnd - exportStart;
+    exportStart = v;
+    exportEnd = round(Math.min(dur, v + span));
+    setSliderFieldValue(toSlider, exportEnd);
+  });
+  // "to" stays between "from" and "from" + MP4_MAX_SECONDS:
+  toSlider = sliderField(row, "Export to (s)", 0, dur, exportEnd, 0.01, (v) => {
+    exportEnd = round(Math.min(Math.max(v, exportStart), exportStart + MP4_MAX_SECONDS, dur));
+    if (exportEnd !== v) setSliderFieldValue(toSlider, exportEnd);
+  });
 }
 
 function togglePlay() {
@@ -1985,13 +1997,41 @@ function exportSVG() {
   URL.revokeObjectURL(url);
 }
 
-// MP4 export (silent):
+// MP4 export:
 // Renders frame by frame on the timeline clock, exactly like the PNG sequence export (same
 // range, same FPS, same offline sound reaction), but encodes the frames as H.264 with the
 // browser's video encoder (WebCodecs) and packs them into an .mp4 with the mp4-muxer library.
-// The video has no audio. MP4 can't be transparent, so a transparent background is filled
-// with the background color. Frames are scaled to the chosen resolution (also on Retina screens).
-// Click the button again to cancel.
+// The loaded audio, cut to the same range, is encoded as AAC and added; where the browser can't
+// encode AAC the video is exported silent. The range may be at most MP4_MAX_SECONDS long.
+// MP4 can't be transparent, so a transparent background is filled with the background color.
+// Frames are scaled to the chosen resolution (also on Retina screens). Click the button again to cancel.
+
+// Feeds the part of the loaded track from startS, lengthS long, to the audio encoder (timestamps from 0):
+function encodeAudioSpan(audioEncoder, config, startS, lengthS) {
+  const sr = audioBuffer.sampleRate;
+  const channels = config.numberOfChannels;
+  const first = Math.min(audioBuffer.length, Math.round(startS * sr));
+  const last = Math.min(audioBuffer.length, first + Math.round(lengthS * sr));
+  const block = 4096; // samples per AudioData
+  const chData = [];
+  for (let c = 0; c < channels; c++) chData.push(audioBuffer.getChannelData(c));
+
+  for (let pos = first; pos < last; pos += block) {
+    const n = Math.min(block, last - pos);
+    const planar = new Float32Array(n * channels); // one channel after the other
+    for (let c = 0; c < channels; c++) planar.set(chData[c].subarray(pos, pos + n), c * n);
+    const data = new AudioData({
+      format: "f32-planar",
+      sampleRate: sr,
+      numberOfFrames: n,
+      numberOfChannels: channels,
+      timestamp: Math.round(((pos - first) * 1000000) / sr),
+      data: planar,
+    });
+    audioEncoder.encode(data);
+    data.close();
+  }
+}
 
 async function exportMP4() {
   if (exportingVideo) {
@@ -2012,6 +2052,19 @@ async function exportMP4() {
   const h = canvasH;
   const videoFps = fps;
 
+  const durationS = audioLoaded ? audioDuration : FALLBACK_DURATION;
+  // Either slider may be the earlier one:
+  const startS = Math.min(exportStart, exportEnd, durationS);
+  const endS = Math.min(Math.max(exportStart, exportEnd), durationS);
+  const frameCount = Math.max(1, Math.round((endS - startS) * videoFps));
+  if (frameCount > MP4_MAX_SECONDS * videoFps) {
+    statusEl.html(
+      `The selected span is ${(frameCount / videoFps).toFixed(2)} s long -- MP4 exports can be at most ${MP4_MAX_SECONDS} s ` +
+        `(${MP4_MAX_SECONDS * videoFps} frames at ${videoFps} fps). Shorten "Export from" / "Export to" and try again.`
+    );
+    return;
+  }
+
   // Find an H.264 setting the browser supports at this size and frame rate:
   const bitrate = Math.round(w * h * videoFps * 0.35); // ~16 Mbps at 1080 × 1440, 30 fps
   let config = null;
@@ -2030,6 +2083,26 @@ async function exportMP4() {
     return;
   }
 
+  // AAC setting for the audio, if there is audio and the browser can encode it:
+  let audioConfig = null;
+  let audioNote = "";
+  if (audioLoaded && audioBuffer) {
+    if (typeof AudioEncoder === "undefined" || typeof AudioData === "undefined") {
+      audioNote = "this browser can't encode audio";
+    } else {
+      const c = {
+        codec: "mp4a.40.2", // AAC-LC
+        sampleRate: audioBuffer.sampleRate,
+        numberOfChannels: Math.min(2, audioBuffer.numberOfChannels),
+        bitrate: 192000,
+      };
+      try {
+        if ((await AudioEncoder.isConfigSupported(c)).supported) audioConfig = c;
+      } catch (e) {}
+      if (!audioConfig) audioNote = "this browser can't encode AAC audio";
+    }
+  }
+
   // exportingFrames also stops the resolution from being changed during the export.
   exportingVideo = true;
   exportingFrames = true;
@@ -2042,15 +2115,10 @@ async function exportMP4() {
   noLoop();
 
   let encoder = null;
+  let audioEncoder = null;
   let encodeError = null;
 
   try {
-    const durationS = audioLoaded ? audioDuration : FALLBACK_DURATION;
-    // Either slider may be the earlier one:
-    const startS = Math.min(exportStart, exportEnd, durationS);
-    const endS = Math.min(Math.max(exportStart, exportEnd), durationS);
-    const frameCount = Math.max(1, Math.round((endS - startS) * videoFps));
-
     let spectra = null;
     if (audioLoaded && audioBuffer) {
       statusEl.html("Analysing audio ...");
@@ -2069,7 +2137,11 @@ async function exportMP4() {
     const muxer = new Mp4Muxer.Muxer({
       target: new Mp4Muxer.ArrayBufferTarget(),
       video: { codec: "avc", width: w, height: h },
+      audio: audioConfig
+        ? { codec: "aac", numberOfChannels: audioConfig.numberOfChannels, sampleRate: audioConfig.sampleRate }
+        : undefined,
       fastStart: "in-memory",
+      firstTimestampBehavior: "offset",
     });
     encoder = new VideoEncoder({
       output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
@@ -2130,6 +2202,21 @@ async function exportMP4() {
     statusEl.html("Finishing MP4 ...");
     await encoder.flush();
     if (encodeError) throw encodeError;
+
+    if (audioConfig) {
+      statusEl.html("Encoding audio ...");
+      audioEncoder = new AudioEncoder({
+        output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
+        error: (e) => {
+          encodeError = e;
+        },
+      });
+      audioEncoder.configure(audioConfig);
+      encodeAudioSpan(audioEncoder, audioConfig, startS, frameCount / videoFps);
+      await audioEncoder.flush();
+      if (encodeError) throw encodeError;
+    }
+
     muxer.finalize();
 
     const blob = new Blob([muxer.target.buffer], { type: "video/mp4" });
@@ -2140,15 +2227,17 @@ async function exportMP4() {
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
     statusEl.html(
-      `Exported MP4 (${w} × ${h}, ${frameCount} frames, ${startS.toFixed(2)}s to ${endS.toFixed(2)}s at ${videoFps} fps, no audio).`
+      `Exported MP4 (${w} × ${h}, ${frameCount} frames, ${startS.toFixed(2)}s to ${endS.toFixed(2)}s at ${videoFps} fps, ` +
+        `${audioConfig ? "with audio" : audioNote ? `no audio -- ${audioNote}` : "no audio loaded"}).`
     );
   } catch (err) {
     console.error(err);
     statusEl.html(`MP4 export failed: ${err && err.message ? err.message : err}`);
   } finally {
-    if (encoder) {
+    for (const enc of [encoder, audioEncoder]) {
+      if (!enc) continue;
       try {
-        encoder.close();
+        enc.close();
       } catch (e) {}
     }
     exportingVideo = false;
@@ -2817,7 +2906,11 @@ function setSliderFieldValue(slider, v) {
   if (!slider) return;
   slider.value(v);
   const box = slider.elt.parentElement.querySelector("input.val-input");
-  if (box) box.value = String(v);
+  if (box) {
+    const step = String(slider.elt.step || "");
+    const decimals = Math.min(4, step.includes(".") ? step.split(".")[1].length : 0);
+    box.value = Number(v).toFixed(decimals);
+  }
 }
 
 // Sets a color field made by colorField() (the picker and its hex box):
