@@ -45,7 +45,7 @@ let hbFace = null;
 let fvarAxes = [];
 
 // Axes left out of the UI and pinned to a fixed value:
-const FIXED_AXES = { OPTS: 0 };
+const FIXED_AXES = {};
 
 let bgColor = "#870000";
 let transparentBg = false;
