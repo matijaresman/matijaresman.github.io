@@ -4,9 +4,49 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MBZ 34 Tool Test</title>
+  <title>MBZ x DISKO Tool</title>
+
+  <!-- Favicons -->
+  <link rel="icon" href="assets/favicon/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon/favicon-32x32.png" />
+  <link rel="icon" type="image/png" sizes="16x16" href="assets/favicon/favicon-16x16.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/favicon/apple-touch-icon.png" />
+  <link rel="manifest" href="assets/favicon/site.webmanifest" />
 
   <style>
+    /* Colors and shapes used across the panel */
+    :root {
+      /* Base colors */
+      --bg-app: #898E8C;
+      --bg-panel: #404241;
+
+      /* Derived from the panel color (same green-grey tint):
+         inset fields darker than the panel, buttons lighter, text light */
+      --bg-card: #3a3c3b;
+      --bg-field: #323433;
+      --bg-field-hover: #2d2f2e;
+      --bg-button: #4b4d4c;
+      --bg-button-hover: #565958;
+      --border: #535655;
+      --border-strong: #626564;
+      --border-hover: #747776;
+      --track: #5c5f5e;
+      --track-fill: #8e9190;
+      --scrollbar: #5c5f5e;
+      --scrollbar-hover: #737675;
+      --text: #f3f4f3;
+      --text-dim: #c2c5c4;
+      --text-faint: #a3a6a5;
+      --text-heading: #b4b7b6;
+      --accent: #6aabff;
+      --accent-bg: #3c5170;
+      --accent-glow: rgba(106, 171, 255, 0.25);
+
+      --panel-width: 340px;
+      --radius: 5px;
+      --speed: 120ms;
+    }
+
     * {
       box-sizing: border-box;
     }
@@ -17,9 +57,9 @@
       padding: 0;
       width: 100%;
       height: 100%;
-      background: #898E8C;
+      background: var(--bg-app);
       overflow: hidden;
-      font-family: "SF Mono", "Menlo", "Consolas", monospace;
+      font-family: "SF Mono", "Open Sans", "Consolas", monospace;
     }
 
     #app {
@@ -36,7 +76,7 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 24px;
+      padding: 12px;
       position: relative;
     }
 
@@ -51,7 +91,7 @@
       min-height: 0;
       flex: 0 1 auto;
       background: #000;
-      box-shadow: 0 0 0 1px #222;
+      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(0, 0, 0, 0.2);
     }
 
     #canvas-holder canvas.transparent-bg {
@@ -67,26 +107,44 @@
       pointer-events: none;
     }
 
+    /* ---------- Panel ---------- */
+
     #panel {
-      flex: 0 0 420px;
-      width: 420px;
+      flex: 0 0 var(--panel-width);
+      width: var(--panel-width);
       height: 100vh;
       overflow-y: auto;
       overflow-x: hidden;
-      padding: 18px 18px 40px 18px;
-      background: #0e0e0e;
-      border-left: 1px solid #242424;
-      color: #eee;
+      padding: 12px 12px 24px 12px;
+      background: var(--bg-panel);
+      border-left: 1px solid var(--border);
+      color: var(--text);
+      scrollbar-width: thin;
+      scrollbar-color: var(--scrollbar) transparent;
+    }
+
+    #panel::-webkit-scrollbar {
+      width: 8px;
+    }
+
+    #panel::-webkit-scrollbar-thumb {
+      background: var(--scrollbar);
+      border-radius: 4px;
+      border: 2px solid var(--bg-panel);
+    }
+
+    #panel::-webkit-scrollbar-thumb:hover {
+      background: var(--scrollbar-hover);
     }
 
     #panel h3 {
       font-size: 11px;
       letter-spacing: 0.08em;
       text-transform: uppercase;
-      color: #7a7a7a;
-      margin: 22px 0 10px 0;
+      color: var(--text-heading);
+      margin: 26px 0 12px 0;
       padding-bottom: 6px;
-      border-bottom: 1px solid #242424;
+      border-bottom: 1px solid var(--border);
     }
 
     #panel h3:first-child {
@@ -94,36 +152,256 @@
     }
 
     #panel .field {
-      margin-bottom: 10px;
+      margin-bottom: 12px;
     }
 
     #panel .field-label {
       display: flex;
       justify-content: space-between;
+      align-items: center;
       font-size: 11px;
-      color: #999;
-      margin-bottom: 4px;
+      color: var(--text-dim);
+      margin-bottom: 5px;
       white-space: nowrap;
       gap: 8px;
     }
 
+    /* Long labels wrap onto a second line instead of pushing the value box out */
+    #panel .field-label > span {
+      min-width: 0;
+      white-space: normal;
+      line-height: 1.25;
+    }
+
     #panel .field-label .val {
-      color: #ddd;
+      color: var(--text);
     }
 
-    #panel .field-label {
-      align-items: center;
+    #panel .field-row {
+      display: flex;
+      gap: 10px;
     }
 
+    /* Side-by-side fields: if one label wraps, the controls below still line up */
+    #panel .field-row .field {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+    }
+
+    /* ---------- Text, number, select ---------- */
+
+    #panel select,
+    #panel input[type="text"],
+    #panel input[type="number"],
+    #panel textarea {
+      width: 100%;
+      background: var(--bg-field);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      font-family: inherit;
+      font-size: 12px;
+      padding: 5px 8px;
+      transition: border-color var(--speed), background var(--speed), box-shadow var(--speed);
+    }
+
+    #panel select:hover,
+    #panel input[type="text"]:hover,
+    #panel input[type="number"]:hover,
+    #panel textarea:hover {
+      background: var(--bg-field-hover);
+      border-color: var(--border-strong);
+    }
+
+    #panel select:focus,
+    #panel input[type="text"]:focus,
+    #panel input[type="number"]:focus,
+    #panel textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-glow);
+    }
+
+    #panel textarea {
+      resize: vertical;
+      line-height: 1.4;
+    }
+
+    /* Dropdowns: own arrow instead of the system one */
+    #panel select {
+      -webkit-appearance: none;
+      appearance: none;
+      padding-right: 28px;
+      cursor: pointer;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23999' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 10px center;
+    }
+
+    /* Number boxes: no spin arrows (the ↑/↓ keys still step) */
+    #panel input[type="number"] {
+      -moz-appearance: textfield;
+      appearance: textfield;
+    }
+
+    #panel input[type="number"]::-webkit-inner-spin-button,
+    #panel input[type="number"]::-webkit-outer-spin-button {
+      -webkit-appearance: none;
+      margin: 0;
+    }
+
+    /* Small value box next to a label (kept in sync with its slider / color picker) */
     #panel .field-label input.val-input {
-      width: 72px;
-      flex: 0 0 72px;
-      padding: 1px 4px;
+      width: 50px;
+      flex: 0 0 50px;
+      padding: 2px 6px;
       font-size: 11px;
       text-align: right;
-      color: #ddd;
-      background: #1a1a1a;
-      border: 1px solid #333;
+      color: var(--text);
+      background: transparent;
+      border-color: transparent;
+    }
+
+    /* Hex color codes need a little more room than numbers */
+    #panel .field-label input.val-input[type="text"] {
+      width: 66px;
+      flex: 0 0 66px;
+    }
+
+    #panel .field-label input.val-input:hover {
+      background: var(--bg-field);
+      border-color: var(--border);
+    }
+
+    #panel .field-label input.val-input:focus {
+      background: var(--bg-field);
+    }
+
+    /* ---------- Sliders ---------- */
+
+    #panel input[type="range"] {
+      width: 100%;
+      -webkit-appearance: none;
+      appearance: none;
+      background: transparent;
+      height: 18px;
+      margin: 0;
+      cursor: pointer;
+    }
+
+    #panel input[type="range"]:focus {
+      outline: none;
+    }
+
+    /* Track */
+    #panel input[type="range"]::-webkit-slider-runnable-track {
+      height: 3px;
+      background: var(--track);
+      border-radius: 2px;
+    }
+
+    #panel input[type="range"]::-moz-range-track {
+      height: 3px;
+      background: var(--track);
+      border-radius: 2px;
+    }
+
+    /* Filled part left of the handle (Firefox only) */
+    #panel input[type="range"]::-moz-range-progress {
+      height: 3px;
+      background: var(--track-fill);
+      border-radius: 2px;
+    }
+
+    /* Handle */
+    #panel input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--text);
+      border: none;
+      margin-top: -4.5px; /* centres the handle on the track: (track height - handle height) / 2 */
+      box-shadow: 0 0 0 0 transparent;
+      transition: transform var(--speed), background var(--speed), box-shadow var(--speed);
+    }
+
+    #panel input[type="range"]::-moz-range-thumb {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: none;
+      background: var(--text);
+      transition: transform var(--speed), background var(--speed), box-shadow var(--speed);
+    }
+
+    #panel input[type="range"]:hover::-webkit-slider-thumb {
+      transform: scale(1.15);
+      background: #fff;
+    }
+
+    #panel input[type="range"]:hover::-moz-range-thumb {
+      transform: scale(1.15);
+      background: #fff;
+    }
+
+    #panel input[type="range"]:active::-webkit-slider-thumb,
+    #panel input[type="range"]:focus-visible::-webkit-slider-thumb {
+      background: var(--accent);
+      box-shadow: 0 0 0 5px var(--accent-glow);
+    }
+
+    #panel input[type="range"]:active::-moz-range-thumb,
+    #panel input[type="range"]:focus-visible::-moz-range-thumb {
+      background: var(--accent);
+      box-shadow: 0 0 0 5px var(--accent-glow);
+    }
+
+    /* ---------- Buttons ---------- */
+
+    #panel button {
+      background: var(--bg-button);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      font-family: inherit;
+      font-size: 11px;
+      padding: 5px 8px;
+      cursor: pointer;
+      margin: 0 4px 4px 0;
+      transition: background var(--speed), border-color var(--speed), color var(--speed), transform 60ms;
+    }
+
+    #panel button:hover {
+      background: var(--bg-button-hover);
+      border-color: var(--border-hover);
+    }
+
+    #panel button:active {
+      transform: translateY(1px);
+    }
+
+    #panel button:focus-visible {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-glow);
+    }
+
+    #panel button:disabled {
+      opacity: 0.4;
+      cursor: default;
+      transform: none;
+    }
+
+    /* Playback / export buttons fill their space (half each when two share a row) */
+    #panel button.full-btn {
+      display: block;
+      width: 100%;
+      margin-right: 0;
+      padding: 7px 8px;
     }
 
     /* Align-to-canvas buttons (three equal buttons in one row) */
@@ -134,102 +412,107 @@
 
     #panel .align-buttons button {
       flex: 1;
-      padding: 3px 0;
+      margin: 0;
+      padding: 5px 0;
     }
 
     /* The box's current alignment */
     #panel .align-buttons button.align-active {
-      background: #24344a;
-      border-color: #5a9fff;
+      background: var(--accent-bg);
+      border-color: var(--accent);
       color: #fff;
     }
 
-    #panel .field-label input.val-input:focus {
-      outline: none;
-      border-color: #5a7fb0;
-    }
+    /* ---------- File pickers ---------- */
 
-    #panel .field-row {
-      display: flex;
-      gap: 10px;
-    }
-
-    #panel .field-row .field {
-      flex: 1;
-      min-width: 0;
-    }
-
-    #panel input[type="range"] {
+    #panel input[type="file"] {
       width: 100%;
-    }
-
-    #panel select,
-    #panel input[type="text"],
-    #panel input[type="number"],
-    #panel textarea {
-      width: 100%;
-      background: #1a1a1a;
-      color: #eee;
-      border: 1px solid #333;
-      font-family: inherit;
-      font-size: 12px;
-      padding: 4px 6px;
-    }
-
-    #panel textarea {
-      resize: vertical;
-    }
-
-    #panel button {
-      background: #1e1e1e;
-      color: #eee;
-      border: 1px solid #3a3a3a;
       font-family: inherit;
       font-size: 11px;
-      padding: 6px 10px;
+      color: var(--text-dim);
+    }
+
+    #panel input[type="file"]::file-selector-button {
+      background: var(--bg-button);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      font-family: inherit;
+      font-size: 11px;
+      padding: 5px 10px;
+      margin-right: 10px;
       cursor: pointer;
-      margin: 0 6px 6px 0;
+      transition: background var(--speed), border-color var(--speed);
     }
 
-    /* Playback / export buttons fill their space (half each when two share a row) */
-    #panel button.full-btn {
-      display: block;
-      width: 100%;
-      margin-right: 0;
+    #panel input[type="file"]::file-selector-button:hover {
+      background: var(--bg-button-hover);
+      border-color: var(--border-hover);
     }
 
-    #panel button:hover {
-      background: #2a2a2a;
-    }
-
-    #panel button:disabled {
-      opacity: 0.4;
-      cursor: default;
-    }
-
-    #panel .status {
-      font-size: 11px;
-      color: #999;
-      line-height: 1.5;
-      word-break: break-word;
-    }
-
-    #panel .axis-note {
-      font-size: 10px;
-      color: #666;
-      line-height: 1.5;
-      margin-bottom: 8px;
-    }
+    /* ---------- Checkboxes ---------- */
 
     #panel input[type="checkbox"] {
-      margin-right: 6px;
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      margin: 0 8px 0 0;
+      flex: 0 0 14px;
+      border: 1px solid var(--border-hover);
+      border-radius: 3px;
+      background: var(--bg-field);
+      cursor: pointer;
+      display: inline-grid;
+      place-content: center;
+      vertical-align: middle;
+      transition: background var(--speed), border-color var(--speed);
+    }
+
+    #panel input[type="checkbox"]::after {
+      content: "";
+      width: 8px;
+      height: 8px;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8' viewBox='0 0 8 8'%3E%3Cpath d='M1 4.2l2 2L7 1.8' fill='none' stroke='white' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+      transform: scale(0);
+      transition: transform var(--speed);
+    }
+
+    #panel input[type="checkbox"]:checked {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+
+    #panel input[type="checkbox"]:checked::after {
+      transform: scale(1);
+    }
+
+    #panel input[type="checkbox"]:hover {
+      border-color: var(--text-faint);
+    }
+
+    #panel input[type="checkbox"]:focus-visible {
+      outline: none;
+      box-shadow: 0 0 0 3px var(--accent-glow);
+    }
+
+    /* p5 checkboxes: a label with the box and its text inside */
+    #panel label:has(> input[type="checkbox"]) {
+      display: inline-flex;
+      align-items: center;
+      cursor: pointer;
+    }
+
+    /* Checkbox text (wins over the text color the script sets on the surrounding div) */
+    #panel label:has(> input[type="checkbox"]) > span {
+      color: var(--text-dim);
     }
 
     #panel label.checkbox-label {
       display: flex;
       align-items: center;
       font-size: 12px;
-      color: #ccc;
+      color: var(--text-dim);
       margin-bottom: 10px;
     }
 
@@ -237,17 +520,43 @@
       display: flex;
       align-items: center;
       font-size: 10px;
-      color: #999;
+      color: var(--text-dim);
       white-space: nowrap;
-      margin: 2px 0 10px 0;
+      margin: 2px 0 12px 0;
+      cursor: pointer;
     }
 
+    /* ---------- Color pickers ---------- */
+
     #panel input[type="color"] {
+      -webkit-appearance: none;
+      appearance: none;
       width: 100%;
       height: 26px;
-      background: #1a1a1a;
-      border: 1px solid #333;
-      padding: 2px;
+      background: var(--bg-field);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 3px;
+      cursor: pointer;
+      transition: border-color var(--speed);
+    }
+
+    #panel input[type="color"]:hover {
+      border-color: var(--border-strong);
+    }
+
+    #panel input[type="color"]::-webkit-color-swatch-wrapper {
+      padding: 0;
+    }
+
+    #panel input[type="color"]::-webkit-color-swatch {
+      border: none;
+      border-radius: 3px;
+    }
+
+    #panel input[type="color"]::-moz-color-swatch {
+      border: none;
+      border-radius: 3px;
     }
 
     #panel .swatch-row {
@@ -258,14 +567,15 @@
     #panel .swatch {
       width: 28px;
       height: 28px;
-      border: 2px solid #333;
-      border-radius: 3px;
+      border: 2px solid var(--border);
+      border-radius: var(--radius);
       cursor: pointer;
       box-sizing: border-box;
+      transition: border-color var(--speed);
     }
 
     #panel .swatch:hover {
-      border-color: #666;
+      border-color: var(--border-hover);
     }
 
     #panel .swatch-selected {
@@ -273,42 +583,83 @@
       box-shadow: 0 0 0 1px #fff;
     }
 
+    /* ---------- Status texts ---------- */
+
+    #panel .status {
+      font-size: 11px;
+      color: var(--text-dim);
+      line-height: 1.5;
+      word-break: break-word;
+      margin-bottom: 6px;
+    }
+
+    #panel .axis-note {
+      font-size: 10px;
+      color: var(--text-faint);
+      line-height: 1.5;
+      margin-bottom: 10px;
+    }
+
+    /* ---------- Tabs (text boxes, guide lines) ---------- */
+
     #tab-bar,
     #guide-tab-bar {
       display: flex;
       flex-wrap: wrap;
       gap: 4px;
-      margin: 0 0 12px 0;
+      margin: 0 0 10px 0;
     }
 
     #tab-bar button,
     #guide-tab-bar button {
       margin: 0;
-      background: #1a1a1a;
-      border: 1px solid #333;
-      color: #999;
+      background: var(--bg-field);
+      border: 1px solid var(--border);
+      color: var(--text-dim);
+    }
+
+    #tab-bar button:hover,
+    #guide-tab-bar button:hover {
+      color: var(--text);
     }
 
     #tab-bar button.tab-active,
     #guide-tab-bar button.tab-active {
-      background: #24344a;
-      border-color: #5a9fff;
+      background: var(--accent-bg);
+      border-color: var(--accent);
       color: #fff;
     }
 
     #tab-bar button.tab-add,
     #guide-tab-bar button.tab-add {
       border-style: dashed;
-      color: #7a7a7a;
+      color: var(--text-faint);
     }
 
+    #tab-bar button.tab-add:hover,
+    #guide-tab-bar button.tab-add:hover {
+      color: var(--text);
+      border-color: var(--border-hover);
+    }
+
+    /* Settings of the selected tab, as a card */
     #box-settings,
     #guide-settings {
-      border: 1px solid #202020;
-      border-radius: 4px;
-      padding: 12px 12px 4px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 10px 2px 10px;
       margin-bottom: 20px;
-      background: #0b0b0b;
+      background: var(--bg-card);
+    }
+
+    #box-settings h3,
+    #guide-settings h3 {
+      margin-top: 22px;
+    }
+
+    #box-settings h3:first-child,
+    #guide-settings h3:first-child {
+      margin-top: 4px;
     }
 
     .axis-row {

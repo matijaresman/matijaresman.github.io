@@ -1,9 +1,13 @@
 const CANVAS_SIZES = [
   [1080, 1440],
+  [1080, 1350],
   [1440, 1080],
   [1080, 1920],
   [1920, 1080],
 ];
+// Custom resolution limits; sizes are rounded to even numbers, which the MP4 (H.264) export needs:
+const CUSTOM_SIZE_MIN = 200;
+const CUSTOM_SIZE_MAX = 4096;
 let canvasW = 1080;
 let canvasH = 1440;
 const WRAP_RIGHT_PADDING = 40;
@@ -474,18 +478,6 @@ function buildGlobalControls() {
   fontSelect.changed(() => loadFontFile(fontSelect.value()));
   fontSelectEl = fontSelect;
 
-  const fileWrap = createDiv("").parent(panelEl);
-  fileWrap.addClass("field");
-  fieldLabel(fileWrap, "...or load a local variable font file");
-  createFileInput((file) => {
-    if (file && file.data) {
-      currentFontPath = file.name;
-      fetch(file.data)
-        .then((r) => r.arrayBuffer())
-        .then((buf) => onFontLoaded(buf, file.name));
-    }
-  }).parent(fileWrap);
-
   // Canvas-level settings:
   section("Canvas");
   const sizeWrap = createDiv("").parent(panelEl);
@@ -493,12 +485,47 @@ function buildGlobalControls() {
   fieldLabel(sizeWrap, "Resolution");
   const sizeSelect = createSelect().parent(sizeWrap);
   for (const [w, h] of CANVAS_SIZES) sizeSelect.option(`${w} × ${h}`, `${w}x${h}`);
-  sizeSelect.selected(`${canvasW}x${canvasH}`);
-  sizeSelect.changed(() => {
-    const [w, h] = sizeSelect.value().split("x").map(Number);
-    if (!setCanvasSize(w, h)) sizeSelect.selected(`${canvasW}x${canvasH}`);
-  });
+  sizeSelect.option("Custom ...", "custom");
   sizeSelectEl = sizeSelect;
+
+  // Width / height boxes, shown for "Custom":
+  customSizeEl = fieldRow(panelEl);
+  const customInputs = ["Width (px)", "Height (px)"].map((name) => {
+    const wrap = createDiv("").parent(customSizeEl);
+    wrap.addClass("field");
+    fieldLabel(wrap, name);
+    const input = createElement("input").parent(wrap);
+    input.attribute("type", "number");
+    input.attribute("min", CUSTOM_SIZE_MIN);
+    input.attribute("max", CUSTOM_SIZE_MAX);
+    input.attribute("step", 2);
+    input.elt.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") input.elt.blur();
+    });
+    return input.elt;
+  });
+  [customWidthEl, customHeightEl] = customInputs;
+  const applyCustomSize = () => {
+    const size = (el, fallback) => {
+      const v = parseFloat(el.value);
+      if (!isFinite(v)) return fallback;
+      return Math.min(CUSTOM_SIZE_MAX, Math.max(CUSTOM_SIZE_MIN, Math.round(v / 2) * 2));
+    };
+    setCanvasSize(size(customWidthEl, canvasW), size(customHeightEl, canvasH));
+    syncSizeUI(true);
+  };
+  for (const el of customInputs) el.addEventListener("change", applyCustomSize);
+
+  sizeSelect.changed(() => {
+    if (sizeSelect.value() === "custom") {
+      syncSizeUI(true); // keep the current size, just show the boxes
+      return;
+    }
+    const [w, h] = sizeSelect.value().split("x").map(Number);
+    setCanvasSize(w, h);
+    syncSizeUI();
+  });
+  syncSizeUI();
   bgColorInputEl = colorField(panelEl, "Background", bgColor, (v) => (bgColor = v));
   const transparentCb = createCheckbox("Transparent background", transparentBg).parent(panelEl);
   transparentCbEl = transparentCb;
@@ -689,6 +716,17 @@ function drawBgImage(ctx) {
 }
 
 // Canvas size:
+
+// Shows the current size in the dropdown (a preset, or "Custom" with the width / height boxes):
+function syncSizeUI(forceCustom = false) {
+  const key = `${canvasW}x${canvasH}`;
+  const isPreset = CANVAS_SIZES.some(([w, h]) => `${w}x${h}` === key);
+  const custom = forceCustom || !isPreset;
+  sizeSelectEl.selected(custom ? "custom" : key);
+  customSizeEl.elt.style.display = custom ? "" : "none";
+  customWidthEl.value = canvasW;
+  customHeightEl.value = canvasH;
+}
 
 // Text boxes keep their X/Y (measured from the top-left corner). Returns false if the size can't change right now.
 function setCanvasSize(w, h) {
@@ -2065,18 +2103,27 @@ async function exportMP4() {
     return;
   }
 
-  // Find an H.264 setting the browser supports at this size and frame rate:
-  const bitrate = Math.round(w * h * videoFps * 0.35); // ~16 Mbps at 1080 × 1440, 30 fps
+  // Find an H.264 setting the browser supports at this size and frame rate. Preferred: a high
+  // bitrate (~30 Mbps at 1080 × 1440, 30 fps) with the encoder explicitly set to quality mode and
+  // variable bitrate; if the browser rejects that, the same bitrate without those options; and
+  // as a last resort the earlier, lower bitrate (~16 Mbps).
+  const tiers = [
+    { bitrate: Math.round(w * h * videoFps * 0.65), latencyMode: "quality", bitrateMode: "variable" },
+    { bitrate: Math.round(w * h * videoFps * 0.65) },
+    { bitrate: Math.round(w * h * videoFps * 0.35) },
+  ];
   let config = null;
-  for (const codec of ["avc1.640034", "avc1.640033", "avc1.4d0034", "avc1.42003e"]) {
-    const c = { codec, width: w, height: h, bitrate, framerate: videoFps };
-    try {
-      const support = await VideoEncoder.isConfigSupported(c);
-      if (support.supported) {
-        config = c;
-        break;
-      }
-    } catch (e) {}
+  search: for (const tier of tiers) {
+    for (const codec of ["avc1.640034", "avc1.640033", "avc1.4d0034", "avc1.42003e"]) {
+      const c = { codec, width: w, height: h, framerate: videoFps, ...tier };
+      try {
+        const support = await VideoEncoder.isConfigSupported(c);
+        if (support.supported) {
+          config = c;
+          break search;
+        }
+      } catch (e) {}
+    }
   }
   if (!config) {
     statusEl.html(`This browser can't encode H.264 video at ${w} × ${h}, ${videoFps} fps.`);
@@ -2228,6 +2275,7 @@ async function exportMP4() {
     setTimeout(() => URL.revokeObjectURL(url), 10000);
     statusEl.html(
       `Exported MP4 (${w} × ${h}, ${frameCount} frames, ${startS.toFixed(2)}s to ${endS.toFixed(2)}s at ${videoFps} fps, ` +
+        `${(config.bitrate / 1e6).toFixed(0)} Mbps${config.latencyMode ? ", quality mode" : ""}, ` +
         `${audioConfig ? "with audio" : audioNote ? `no audio -- ${audioNote}` : "no audio loaded"}).`
     );
   } catch (err) {
@@ -2482,6 +2530,7 @@ const BOX_AXIS_KEYS = ["axisValues", "axisLoudValues", "axisReactive"];
 
 let loadedFontName = null; // name/path of the font that is loaded right now
 let loadedFontBuffer = null; // its file, so a layout can store a local font
+let customSizeEl, customWidthEl, customHeightEl;
 let fontSelectEl, sizeSelectEl, bgColorInputEl, transparentCbEl, zoomSliderEl;
 let layoutSelectEl;
 let layoutBusy = false;
@@ -2794,8 +2843,9 @@ async function applyLayout(s) {
   // 2. Canvas size (before margins and guides, which must fit inside it):
   if (typeof s.canvas === "string") {
     const [w, h] = s.canvas.split("x").map(Number);
-    if (CANVAS_SIZES.some(([cw, ch]) => cw === w && ch === h) && setCanvasSize(w, h)) {
-      sizeSelectEl.selected(`${w}x${h}`);
+    const valid = (v) => Number.isInteger(v) && v % 2 === 0 && v >= CUSTOM_SIZE_MIN && v <= CUSTOM_SIZE_MAX;
+    if ((CANVAS_SIZES.some(([cw, ch]) => cw === w && ch === h) || (valid(w) && valid(h))) && setCanvasSize(w, h)) {
+      syncSizeUI();
     }
   }
 
