@@ -74,6 +74,7 @@ let exportRangeEl;
 let cancelFrameExport = false;
 
 let statusEl, timeSlider, playButton, scrubLabel;
+let presetStatusEl; // messages of the preset actions, shown inside the Presets section
 
 let overlapMaskCanvas, overlapMaskCtx;
 
@@ -82,6 +83,7 @@ let overlapMaskCanvas, overlapMaskCtx;
 // the part that sticks out (0 = centred).
 let bgImage = { img: null, dataUrl: null, name: "", opacity: 100, scale: 1, x: 0, y: 0 };
 let bgImageUIEl;
+let bgImageShow = false; // section switch: the image is only drawn/exported while ticked
 let guidesControlsEl;
 
 let boxes = [];
@@ -96,6 +98,7 @@ let margins = { show: false, top: 80, bottom: 80, left: 80, right: 80, color: MA
 // Grid:
 let grid = { show: false, rows: 2, columns: 6, color: GRID_COLOR };
 let guides = [];
+let guidesShow = false; // section switch for all custom guide lines (each line also has its own Show)
 let activeGuideIndex = 0;
 let nextGuideId = 1;
 let guideTabBarEl, guideSettingsEl;
@@ -153,7 +156,8 @@ function createBox(overrides) {
       lineHeight: 300,
       offsetX: 80,
       align: "left", // "left" | "center" | "right": X is the left edge, the middle or the right edge of the text
-      offsetY: 129,
+      offsetY: 80, // = top margin, so a new box is really top aligned
+      valign: "top", // "top" | "middle" | "bottom": Y is the top edge, the middle or the bottom edge of the text
       kerning: 0,
 
       strokeColor: "#81E9F2",
@@ -295,6 +299,26 @@ function setup() {
 
 function section(title, parent) {
   createElement("h3", title).parent(parent || panelEl);
+}
+
+// Wraps each heading and the controls after it (up to the next heading) in a
+// <div class="panel-section">, so every section can be shown as its own card.
+// Children already grouped into sections of their own (the margins / guides block) are left as
+// they are; sub-headings inside a section (e.g. in the text box settings) stay part of it.
+function groupSections(container, className = "panel-section") {
+  let current = null;
+  for (const child of [...container.children]) {
+    if (child.tagName === "H3") {
+      current = document.createElement("div");
+      current.className = className;
+      container.insertBefore(current, child);
+      current.appendChild(child);
+    } else if (child.querySelector(":scope > .panel-section")) {
+      current = null;
+    } else if (current) {
+      current.appendChild(child);
+    }
+  }
 }
 
 function fieldRow(parent) {
@@ -442,20 +466,25 @@ function ensurePaletteDatalist() {
   return id;
 }
 
-function setFieldOpacity(fieldEl, opacity) {
+// Shows or hides the whole field (label + control) of a slider / color input.
+function setFieldShown(fieldEl, shown) {
   if (fieldEl && fieldEl.elt && fieldEl.elt.parentElement) {
-    fieldEl.elt.parentElement.style.opacity = opacity;
+    fieldEl.elt.parentElement.style.display = shown ? "" : "none";
   }
 }
 
+// Only the settings the selected render mode actually uses are shown.
 function updateRenderModeUI(box) {
-  const usesStroke = box.renderMode === "stroke" || box.renderMode === "fill-outline";
-  const usesRings = box.renderMode === "rings";
-  const usesOverlap = box.renderMode === "fill-evenodd";
-  setFieldOpacity(box.ui.strokeWidthField, usesStroke || usesRings ? "1" : "0.4");
-  setFieldOpacity(box.ui.ringCountField, usesRings ? "1" : "0.4");
-  setFieldOpacity(box.ui.ringIntervalField, usesRings ? "1" : "0.4");
-  setFieldOpacity(box.ui.overlapColorField, usesOverlap ? "1" : "0.4");
+  const m = box.renderMode;
+  const usesStroke = m === "stroke" || m === "fill-outline" || m === "rings";
+  const usesFill = m === "fill-nonzero" || m === "fill-evenodd" || m === "fill-outline";
+  const usesRings = m === "rings";
+  setFieldShown(box.ui.strokeWidthField, usesStroke);
+  setFieldShown(box.ui.ringCountField, usesRings);
+  setFieldShown(box.ui.ringIntervalField, usesRings);
+  setFieldShown(box.ui.strokeColorField, usesStroke);
+  setFieldShown(box.ui.fillColorField, usesFill);
+  setFieldShown(box.ui.overlapColorField, m === "fill-evenodd");
 }
 
 // Global Controls
@@ -467,16 +496,6 @@ function buildGlobalControls() {
 
   // Saved layouts:
   buildLayoutControls();
-
-  // Font source:
-  section("Font");
-  const fontWrap = createDiv("").parent(panelEl);
-  fontWrap.addClass("field");
-  fieldLabel(fontWrap, "Font file (shared by every text box, must be variable)");
-  const fontSelect = createSelect().parent(fontWrap);
-  FONT_FILES.forEach((f) => fontSelect.option(f));
-  fontSelect.changed(() => loadFontFile(fontSelect.value()));
-  fontSelectEl = fontSelect;
 
   // Canvas-level settings:
   section("Canvas");
@@ -538,18 +557,6 @@ function buildGlobalControls() {
   });
   zoomSliderEl = sliderField(panelEl, "Zoom (centered, x)", 1, 5, zoom, 0.01, (v) => (zoom = v));
 
-  // Background image:
-  section("Background image");
-  const imgFileWrap = createDiv("").parent(panelEl);
-  imgFileWrap.addClass("field");
-  fieldLabel(imgFileWrap, "Image file");
-  const imgInput = createFileInput((file) => {
-    if (file && file.type === "image" && file.data) loadBgImage(file.data, file.name);
-  }).parent(imgFileWrap);
-  imgInput.attribute("accept", "image/*");
-  bgImageUIEl = createDiv("").parent(panelEl);
-  buildBgImageControls();
-
   // Audio:
   section("Audio");
   audioStatusEl = createDiv("No audio loaded -- reactive axes will stay flat.");
@@ -558,27 +565,36 @@ function buildGlobalControls() {
 
   const audioFileWrap = createDiv("").parent(panelEl);
   audioFileWrap.addClass("field");
-  fieldLabel(audioFileWrap, "Audio track");
   const audioInput = createFileInput((file) => {
     if (file && file.data) loadAudioFile(file);
   }).parent(audioFileWrap);
   audioInput.attribute("accept", "audio/*");
 
-  sliderField(
-    panelEl,
-    "Sampling detail (samples/sec)",
-    2,
-    60,
-    envelopeRate,
-    1,
-    (v) => {
-      envelopeRate = Math.round(v);
-      if (audioBuffer) computeEnvelope();
-    }
-  );
+  // Sampling detail: a value box only
+  const rateWrap = createDiv("").parent(panelEl);
+  rateWrap.addClass("field");
+  valueInputLabel(rateWrap, "Sampling detail (samples/sec)", envelopeRate, 2, 60, 1, (v) => {
+    envelopeRate = Math.round(v);
+    if (audioBuffer) computeEnvelope();
+  });
 
-  soundMeterEl = createDiv("").parent(panelEl);
+  // Live sound levels: folded away by default, shown when "Sound levels" is clicked.
+  const meterDetails = createElement("details").parent(panelEl);
+  meterDetails.addClass("sound-meter");
+  createElement("summary", "Info").parent(meterDetails);
+  soundMeterEl = createDiv("").parent(meterDetails);
   soundMeterEl.addClass("status");
+
+  // Background image:
+  toggleSection("Background image", panelEl, bgImageShow, (v) => (bgImageShow = v));
+  const imgFileWrap = createDiv("").parent(panelEl);
+  imgFileWrap.addClass("field");
+  const imgInput = createFileInput((file) => {
+    if (file && file.type === "image" && file.data) loadBgImage(file.data, file.name);
+  }).parent(imgFileWrap);
+  imgInput.attribute("accept", "image/*");
+  bgImageUIEl = createDiv("").parent(panelEl);
+  buildBgImageControls();
 
   // Text boxes (Tabs):
   section("Text boxes");
@@ -589,7 +605,8 @@ function buildGlobalControls() {
   buildTabBar();
   renderBoxSettingsUI();
 
-  // Margins & guides:
+  // Layout guides: Margins, Grid and Custom guide lines as sub-sections of one section
+  section("Layout guides");
   buildGuidesControls();
 
   // Playback:
@@ -627,28 +644,49 @@ function buildGlobalControls() {
     timeSlider.value(t);
     scrubLabel.sync(t);
   });
+  scrubWrap.elt.querySelector("input.val-input").classList.add("val-wide"); // room for "999.99"
   timeSlider = createSlider(0, FALLBACK_DURATION, 0, 0.01).parent(scrubWrap);
   timeSlider.input(() => {
     seek(timeSlider.value());
     scrubLabel.sync(currentT);
   });
 
-  exportRangeEl = createDiv("").parent(panelEl);
-  buildExportRangeControls();
-
-  sliderField(panelEl, "Export FPS", 12, 60, fps, 1, (v) => (fps = Math.round(v)));
-
   // Export:
   section("Export");
-  row = fieldRow(panelEl);
+  // Part of the timeline the video exports cover (one slider with a "from" and a "to" handle):
+  exportRangeEl = createDiv("").parent(panelEl);
+  buildExportRangeControls();
+  // Frame rate of the video exports: a value box only
+  const fpsWrap = createDiv("").parent(panelEl);
+  fpsWrap.addClass("field");
+  valueInputLabel(fpsWrap, "Frame rate (fps)", fps, 12, 60, 1, (v) => (fps = Math.round(v)));
+  // Still image: PNG / SVG side by side
+  const imageField = createDiv("").parent(panelEl);
+  imageField.addClass("field");
+  fieldLabel(imageField, "Image");
+  row = fieldRow(imageField);
+  row.addClass("row-tight");
   const pngWrap = createDiv("").parent(row);
   pngWrap.addClass("field");
-  createButton("Save as PNG").parent(pngWrap).addClass("full-btn").mousePressed(exportPNG);
+  createButton("PNG").parent(pngWrap).addClass("full-btn").mousePressed(exportPNG);
   const svgWrap = createDiv("").parent(row);
   svgWrap.addClass("field");
-  createButton("Save as SVG").parent(svgWrap).addClass("full-btn").mousePressed(exportSVG);
-  createButton("Export PNG sequence").parent(panelEl).addClass("full-btn").mousePressed(exportPNGSequence);
-  createButton("Export MP4 (with audio)").parent(panelEl).addClass("full-btn").mousePressed(exportMP4);
+  createButton("SVG").parent(svgWrap).addClass("full-btn").mousePressed(exportSVG);
+  // Animation over the export span
+  const videoField = createDiv("").parent(panelEl);
+  videoField.addClass("field");
+  fieldLabel(videoField, "Video");
+  createButton("PNG sequence").parent(videoField).addClass("full-btn").mousePressed(exportPNGSequence);
+  createButton("MP4 (with audio)").parent(videoField).addClass("full-btn").mousePressed(exportMP4);
+
+  groupSections(panelEl.elt);
+
+  // Signature + tool credits, below the last section card:
+  const credits = createDiv("").parent(panelEl);
+  credits.addClass("credits");
+  credits.html(
+    `<div>DISKO x Matija Resman, 2026</div>`
+  );
 }
 
 // Background image:
@@ -683,8 +721,9 @@ function buildBgImageControls() {
       buildBgImageControls();
     });
 
-  sliderField(bgImageUIEl, "Opacity (%)", 0, 100, bgImage.opacity, 1, (v) => (bgImage.opacity = v));
-  sliderField(bgImageUIEl, "Scale (x)", 1, 5, bgImage.scale, 0.01, (v) => (bgImage.scale = v));
+  const lookRow = fieldRow(bgImageUIEl);
+  sliderField(lookRow, "Opacity (%)", 0, 100, bgImage.opacity, 1, (v) => (bgImage.opacity = v));
+  sliderField(lookRow, "Scale (x)", 1, 5, bgImage.scale, 0.01, (v) => (bgImage.scale = v));
   const posRow = fieldRow(bgImageUIEl);
   sliderField(posRow, "Position X (%)", -100, 100, bgImage.x, 1, (v) => (bgImage.x = v));
   sliderField(posRow, "Position Y (%)", -100, 100, bgImage.y, 1, (v) => (bgImage.y = v));
@@ -706,7 +745,7 @@ function bgImageRect() {
 }
 
 function drawBgImage(ctx) {
-  if (!bgImage.img || bgImage.opacity <= 0) return;
+  if (!bgImageShow || !bgImage.img || bgImage.opacity <= 0) return;
   const r = bgImageRect();
   ctx.save();
   ctx.globalAlpha = bgImage.opacity / 100;
@@ -758,6 +797,26 @@ function setCanvasSize(w, h) {
 
 // Margins & guides (UI):
 
+// Section heading with a Show tick on the right. Unticked, the section's controls are hidden
+// (CSS: a .panel-section whose heading has .section-off shows only the heading).
+// Heading with an on/off tick on the right. collapse: true folds the section away when
+// unticked; with collapse: false the controls stay visible (the caller greys them out).
+function toggleSection(title, parent, checked, onChange, { collapse = true, tooltip } = {}) {
+  const h = createElement("h3").parent(parent);
+  h.addClass("section-toggle");
+  createSpan(title).parent(h);
+  const cb = createElement("input").parent(h);
+  cb.attribute("type", "checkbox");
+  cb.attribute("title", tooltip || `Show ${title.toLowerCase()}`);
+  cb.elt.checked = checked;
+  if (collapse) h.elt.classList.toggle("section-off", !checked);
+  cb.elt.addEventListener("change", () => {
+    if (collapse) h.elt.classList.toggle("section-off", !cb.elt.checked);
+    onChange(cb.elt.checked);
+  });
+  return h;
+}
+
 function showCheckbox(parent, checked, onChange) {
   const cb = createCheckbox("Show", checked).parent(parent);
   cb.style("color", "#ccc");
@@ -768,12 +827,14 @@ function showCheckbox(parent, checked, onChange) {
 }
 
 function buildGuidesControls() {
-  if (!guidesControlsEl) guidesControlsEl = createDiv("").parent(panelEl);
+  if (!guidesControlsEl) {
+    guidesControlsEl = createDiv("").parent(panelEl);
+    guidesControlsEl.id("guides-controls");
+  }
   guidesControlsEl.html("");
   const panel = guidesControlsEl;
 
-  section("Margins", panel);
-  showCheckbox(panel, margins.show, (v) => (margins.show = v));
+  toggleSection("Margins", panel, margins.show, (v) => (margins.show = v));
   let row = fieldRow(panel);
   sliderField(row, "Top", 0, canvasH / 2, margins.top, 1, (v) => (margins.top = v));
   sliderField(row, "Bottom", 0, canvasH / 2, margins.bottom, 1, (v) => (margins.bottom = v));
@@ -782,20 +843,20 @@ function buildGuidesControls() {
   sliderField(row, "Right", 0, canvasW / 2, margins.right, 1, (v) => (margins.right = v));
   colorField(panel, "Color", margins.color, (v) => (margins.color = v));
 
-  section("Grid", panel);
-  showCheckbox(panel, grid.show, (v) => (grid.show = v));
+  toggleSection("Grid", panel, grid.show, (v) => (grid.show = v));
   const gridRow = fieldRow(panel);
   sliderField(gridRow, "Rows", 1, 24, grid.rows, 1, (v) => (grid.rows = Math.round(v)));
   sliderField(gridRow, "Columns", 1, 24, grid.columns, 1, (v) => (grid.columns = Math.round(v)));
   colorField(panel, "Grid color", grid.color, (v) => (grid.color = v));
 
-  section("Custom guide lines", panel);
+  toggleSection("Custom guide lines", panel, guidesShow, (v) => (guidesShow = v));
   guideTabBarEl = createDiv("").parent(panel);
   guideTabBarEl.id("guide-tab-bar");
   guideSettingsEl = createDiv("").parent(panel);
   guideSettingsEl.id("guide-settings");
   buildGuideTabBar();
   renderGuideSettingsUI();
+  groupSections(panel.elt, "sub-section");
 }
 
 function addGuide() {
@@ -926,6 +987,9 @@ function renderBoxSettingsUI() {
   buildAnimationSectionForBox(box, boxSettingsEl);
   buildSoundCirclesSectionForBox(box, boxSettingsEl);
   buildRenderSectionForBox(box, boxSettingsEl);
+
+  // Text, Layout, Variable font settings, ... each as a card of its own inside the Text boxes card:
+  groupSections(boxSettingsEl.elt, "sub-section");
 }
 
 function buildTextSectionForBox(box, parent) {
@@ -941,33 +1005,50 @@ function buildLayoutSectionForBox(box, parent) {
   section("Layout", parent);
   let row = fieldRow(parent);
   sliderField(row, "Font size", 20, 1000, box.fontSize, 1, (v) => (box.fontSize = v));
-  sliderField(row, "Line height", 40, 1000, box.lineHeight, 1, (v) => (box.lineHeight = v));
+  sliderField(row, "Leading", 40, 1000, box.lineHeight, 1, (v) => (box.lineHeight = v));
   row = fieldRow(parent);
   sliderField(row, "X", -1440, canvasW, box.offsetX, 1, (v) => (box.offsetX = v));
   sliderField(row, "Y", -1080, canvasH, box.offsetY, 1, (v) => (box.offsetY = v));
+  sliderField(parent, "Kerning", -500, 1000, box.kerning, 1, (v) => (box.kerning = v));
 
-  // Align to canvas: moves X to the left margin, the canvas centre or the right margin, and makes X
+  // Horizontal align: moves X to the left margin, the canvas centre or the right margin, and makes X
   // the text's left edge, middle or right edge. Dragging X afterwards keeps that alignment.
-  const alignWrap = createDiv("").parent(parent);
-  alignWrap.addClass("field");
-  fieldLabel(alignWrap, "Align to canvas");
-  const alignRow = createDiv("").parent(alignWrap);
-  alignRow.addClass("align-buttons");
-  const aligns = [
+  alignButtonsField(parent, "Horizontal align", box.align || "left", [
     ["Left", "left", () => margins.left],
     ["Center", "center", () => canvasW / 2],
     ["Right", "right", () => canvasW - margins.right],
-  ];
-  for (const [label, align, x] of aligns) {
-    const btn = createButton(label).parent(alignRow);
-    if ((box.align || "left") === align) btn.addClass("align-active");
+  ], (align, x) => {
+    box.align = align;
+    box.offsetX = Math.round(x);
+  });
+
+  // Vertical align: moves Y to the top margin, the canvas centre or the bottom margin, and makes Y
+  // the top edge (ascender of the first line), middle or bottom edge (descender of the last line).
+  alignButtonsField(parent, "Vertical align", box.valign || "top", [
+    ["Top", "top", () => margins.top],
+    ["Center", "middle", () => canvasH / 2],
+    ["Bottom", "bottom", () => canvasH - margins.bottom],
+  ], (valign, y) => {
+    box.valign = valign;
+    box.offsetY = Math.round(y);
+  });
+}
+
+// A labelled row of equal buttons; the current choice is highlighted.
+function alignButtonsField(parent, title, current, options, onPick) {
+  const wrap = createDiv("").parent(parent);
+  wrap.addClass("field");
+  fieldLabel(wrap, title);
+  const btnRow = createDiv("").parent(wrap);
+  btnRow.addClass("align-buttons");
+  for (const [label, value, pos] of options) {
+    const btn = createButton(label).parent(btnRow);
+    if (current === value) btn.addClass("align-active");
     btn.mousePressed(() => {
-      box.align = align;
-      box.offsetX = Math.round(x());
+      onPick(value, pos());
       renderBoxSettingsUI();
     });
   }
-  sliderField(parent, "Kerning", -500, 1000, box.kerning, 1, (v) => (box.kerning = v));
 }
 
 function buildAnimationSectionForBox(box, parent) {
@@ -979,8 +1060,6 @@ function buildAnimationSectionForBox(box, parent) {
     note.html("This font has no variable axes (already a static instance) -- nothing to animate.");
     return;
   }
-
-  note.html("Tick React to animate an axis with the loudness: it moves from the quiet value (silence) to the loud value (loudest).");
 
   fvarAxes.forEach((axis) => {
     if (axis.tag in FIXED_AXES) return;
@@ -1018,25 +1097,21 @@ function buildAnimationSectionForBox(box, parent) {
   });
 
   const row = fieldRow(parent);
-  sliderField(row, "Min reactivity (%)", 0, 100, box.minReactThreshold, 1, (v) => (box.minReactThreshold = v));
-  sliderField(row, "Max reactivity (%)", 0, 100, box.maxReactThreshold, 1, (v) => (box.maxReactThreshold = v));
+  sliderField(row, "Min react (%)", 0, 100, box.minReactThreshold, 1, (v) => (box.minReactThreshold = v));
+  sliderField(row, "Max react (%)", 0, 100, box.maxReactThreshold, 1, (v) => (box.maxReactThreshold = v));
 }
 
 // Scatter -- animation:
 function buildSoundCirclesSectionForBox(box, parent) {
-  section("Animation -- Scatter", parent);
+  // Tick next to the name switches the animation on/off; unticked, the settings stay visible but greyed out.
+  let fieldsWrap;
+  toggleSection("Animation", parent, box.soundCirclesEnabled, (on) => {
+    box.soundCirclesEnabled = on;
+    fieldsWrap.style("opacity", on ? "1" : "0.4");
+  }, { collapse: false, tooltip: "Enable animation" });
 
-  const toggle = createCheckbox("Enable", box.soundCirclesEnabled).parent(parent);
-  toggle.style("color", "#ccc");
-  toggle.style("font-size", "12px");
-  toggle.style("margin-bottom", "10px");
-
-  const fieldsWrap = createDiv("").parent(parent);
+  fieldsWrap = createDiv("").parent(parent);
   fieldsWrap.style("opacity", box.soundCirclesEnabled ? "1" : "0.4");
-  toggle.changed(() => {
-    box.soundCirclesEnabled = toggle.checked();
-    fieldsWrap.style("opacity", box.soundCirclesEnabled ? "1" : "0.4");
-  });
 
   // What drives the scatter: overall loudness or a mix of frequency bands.
   const sourceWrap = createDiv("").parent(fieldsWrap);
@@ -1088,13 +1163,12 @@ function buildSoundCirclesSectionForBox(box, parent) {
 }
 
 function buildRenderSectionForBox(box, parent) {
-  section("Render", parent);
+  section("Base shape appearance", parent);
   const modeWrap = createDiv("").parent(parent);
   modeWrap.addClass("field");
-  fieldLabel(modeWrap, "Mode");
   const modeSelect = createSelect().parent(modeWrap);
-  modeSelect.option("Outline-only", "stroke");
   modeSelect.option("Fill-only", "fill-nonzero");
+  modeSelect.option("Outline-only", "stroke");
   modeSelect.option("Fill-only (Overlap)", "fill-evenodd");
   modeSelect.option("Fill + outline", "fill-outline");
   modeSelect.option("Rings", "rings");
@@ -1111,8 +1185,8 @@ function buildRenderSectionForBox(box, parent) {
   box.ui.ringIntervalField = sliderField(row, "Ring interval (px)", 1, 40, box.ringInterval, 1, (v) => (box.ringInterval = v));
 
   row = fieldRow(parent);
-  colorField(row, "Stroke", box.strokeColor, (v) => (box.strokeColor = v));
-  colorField(row, "Fill", box.fillColor, (v) => (box.fillColor = v));
+  box.ui.strokeColorField = colorField(row, "Stroke", box.strokeColor, (v) => (box.strokeColor = v));
+  box.ui.fillColorField = colorField(row, "Fill", box.fillColor, (v) => (box.fillColor = v));
 
   box.ui.overlapColorField = colorField(parent, "Overlap color", box.overlapColor, (v) => (box.overlapColor = v));
 
@@ -1149,9 +1223,7 @@ function onFontLoaded(buf, name) {
       fvarAxes = Object.values(face.getAxisInfos());
       loadedFontName = name;
       loadedFontBuffer = fontBytes;
-      statusEl.html(
-        `Loaded ${name} -- upem ${face.upem}, ${fvarAxes.length} ${fvarAxes.length === 1 ? "axis" : "axes"}`
-      );
+      statusEl.html(""); // loaded fine: clear "Loading ..." (errors still show here)
       for (const box of boxes) {
         box.hbFont = null;
         box.hbBuffer = null;
@@ -1215,8 +1287,11 @@ function layoutBoxGlyphs(box, font) {
   const trackingPx = (box.kerning / 1000) * box.fontSize;
 
   const placed = [];
-  // X/Y is the top-left corner of the text box: the first baseline sits one ascender below Y.
-  let y = box.offsetY + font.hExtents().ascender;
+  // The text block runs from the ascender of the first line to the descender of the last line.
+  // Y is its top edge, middle or bottom edge (box.valign); the first baseline sits one ascender below the top.
+  const ext = font.hExtents();
+  const blockH = ext.ascender - ext.descender + Math.max(0, lines.length - 1) * box.lineHeight;
+  let y = box.offsetY - blockH * VALIGN_SHIFT[box.valign || "top"] + ext.ascender;
   for (const line of lines) {
     if (line.length > 0) {
       const infos = shapeText(box, font, line);
@@ -1269,6 +1344,7 @@ function buildBoxContours(box, t) {
 }
 
 const ALIGN_SHIFT = { left: 0, center: 0.5, right: 1 };
+const VALIGN_SHIFT = { top: 0, middle: 0.5, bottom: 1 };
 
 // Width of a shaped line, without the tracking after its last letter:
 function lineWidth(infos, trackingPx) {
@@ -1290,11 +1366,13 @@ function wrapParagraph(box, font, paragraph, maxWidth) {
   if (paragraph.length === 0) return [""];
   const words = paragraph.split(" ");
   const lines = [];
-  let cur = "";
+  // cur === null means "no word on this line yet", so spaces at the start of a row
+  // (empty words from split) are kept instead of being swallowed.
+  let cur = null;
   for (const word of words) {
-    const test = cur ? cur + " " + word : word;
+    const test = cur === null ? word : cur + " " + word;
     const w = measureTextWidth(box, font, test);
-    if (w > maxWidth && cur) {
+    if (w > maxWidth && cur !== null && cur.trim()) {
       lines.push(cur);
       cur = word;
     } else {
@@ -1432,7 +1510,7 @@ function updateSound() {
     for (const box of boxes) box.chaos = 0;
   }
 
-  if (soundMeterEl) {
+  if (soundMeterEl && soundMeterEl.elt.parentElement.open) {
     const box = boxes[activeBoxIndex];
     soundMeterEl.html(
       `Sound level: ${loudness.toFixed(2)} (quietest ${Math.min(quietLevel, loudLevel).toFixed(2)}, ` +
@@ -1619,25 +1697,86 @@ function updateTimelineRange() {
   buildExportRangeControls();
 }
 
-// Part of the timeline the PNG sequence export covers (rebuilt when the track length changes):
+// Part of the timeline the video exports cover (rebuilt when the track length changes):
+// one track with two handles, and typeable "from" / "to" boxes in the label row.
 function buildExportRangeControls() {
   const dur = audioLoaded ? audioDuration : FALLBACK_DURATION;
   exportRangeEl.html("");
-  const row = fieldRow(exportRangeEl);
   const round = (v) => Math.round(v * 100) / 100;
-  let toSlider;
+
+  const wrap = createDiv("").parent(exportRangeEl);
+  wrap.addClass("field");
+  const labelRow = createDiv("").parent(wrap);
+  labelRow.addClass("field-label");
+  createSpan("Export range (s)").parent(labelRow);
+  const boxes = createDiv("").parent(labelRow);
+  boxes.addClass("range-boxes");
+  const numBox = () => {
+    const el = createElement("input").parent(boxes);
+    el.addClass("val-input");
+    el.addClass("val-wide");
+    el.attribute("type", "number");
+    el.attribute("min", 0);
+    el.attribute("max", dur);
+    el.attribute("step", 0.01);
+    el.elt.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") el.elt.blur();
+    });
+    return el.elt;
+  };
+  const fromBox = numBox();
+  createSpan("–").parent(boxes);
+  const toBox = numBox();
+
+  const track = createDiv("").parent(wrap);
+  track.addClass("dual-range");
+  const fill = createDiv("").parent(track);
+  fill.addClass("dual-range-fill");
+  const handle = (v) => {
+    const r = createSlider(0, dur, v, 0.01).parent(track);
+    return r.elt;
+  };
+  const fromIn = handle(exportStart);
+  const toIn = handle(exportEnd);
+
+  const sync = () => {
+    fromIn.value = exportStart;
+    toIn.value = exportEnd;
+    if (document.activeElement !== fromBox) fromBox.value = exportStart.toFixed(2);
+    if (document.activeElement !== toBox) toBox.value = exportEnd.toFixed(2);
+    // Handle centres run from 6px to (width - 6px) (12px handles), so the fill uses the same span:
+    const frac = (v) => (dur > 0 ? v / dur : 0);
+    fill.elt.style.left = `calc(6px + (100% - 12px) * ${frac(exportStart)})`;
+    fill.elt.style.width = `calc((100% - 12px) * ${frac(exportEnd - exportStart)})`;
+    // When both handles sit at the end of the track, "from" must be on top so it can be dragged back.
+    fromIn.style.zIndex = exportStart >= dur - 0.01 ? 3 : 1;
+  };
   // Moving "from" drags "to" along, keeping the span (as far as the track allows):
-  sliderField(row, "Export from (s)", 0, dur, exportStart, 0.01, (v) => {
+  const setFrom = (v) => {
+    v = round(Math.min(dur, Math.max(0, v)));
     const span = exportEnd - exportStart;
     exportStart = v;
     exportEnd = round(Math.min(dur, v + span));
-    setSliderFieldValue(toSlider, exportEnd);
-  });
+    sync();
+  };
   // "to" stays between "from" and "from" + MP4_MAX_SECONDS:
-  toSlider = sliderField(row, "Export to (s)", 0, dur, exportEnd, 0.01, (v) => {
+  const setTo = (v) => {
     exportEnd = round(Math.min(Math.max(v, exportStart), exportStart + MP4_MAX_SECONDS, dur));
-    if (exportEnd !== v) setSliderFieldValue(toSlider, exportEnd);
+    sync();
+  };
+  fromIn.addEventListener("input", () => setFrom(parseFloat(fromIn.value)));
+  toIn.addEventListener("input", () => setTo(parseFloat(toIn.value)));
+  fromBox.addEventListener("change", () => {
+    const v = parseFloat(fromBox.value);
+    if (isFinite(v)) setFrom(v);
+    fromBox.value = exportStart.toFixed(2);
   });
+  toBox.addEventListener("change", () => {
+    const v = parseFloat(toBox.value);
+    if (isFinite(v)) setTo(v);
+    toBox.value = exportEnd.toFixed(2);
+  });
+  sync();
 }
 
 function togglePlay() {
@@ -1775,7 +1914,7 @@ function drawGuides() {
   }
 
   for (const g of guides) {
-    if (!g.show) continue;
+    if (!guidesShow || !g.show) continue;
     if (g.orientation === "horizontal") hLine(g.position, g.color);
     else vLine(g.position, g.color);
   }
@@ -1971,7 +2110,7 @@ function opsToSVGD(ops) {
 }
 
 function svgBgImage() {
-  if (!bgImage.img || bgImage.opacity <= 0) return "";
+  if (!bgImageShow || !bgImage.img || bgImage.opacity <= 0) return "";
   const r = bgImageRect();
   return (
     `  <image href="${bgImage.dataUrl}" x="${r.x.toFixed(2)}" y="${r.y.toFixed(2)}" ` +
@@ -2538,23 +2677,28 @@ let layoutBusy = false;
 // UI:
 
 function buildLayoutControls() {
-  section("Layouts");
+  section("Presets");
   const wrap = createDiv("").parent(panelEl);
   wrap.addClass("field");
-  fieldLabel(wrap, "Saved layouts (in this browser)");
+  fieldLabel(wrap, "Saved presets");
   layoutSelectEl = createSelect().parent(wrap);
   refreshLayoutList();
 
   let row = fieldRow(panelEl);
+  row.addClass("row-tight");
   layoutButton(row, "Save as new", saveLayoutAsNew);
   layoutButton(row, "Save", saveSelectedLayout);
   row = fieldRow(panelEl);
+  row.addClass("row-close");
   layoutButton(row, "Open", openSelectedLayout);
   layoutButton(row, "Rename", renameSelectedLayout);
   layoutButton(row, "Delete", deleteSelectedLayout);
   row = fieldRow(panelEl);
-  layoutButton(row, "Export file", exportLayoutsFile);
-  layoutButton(row, "Import file", pickLayoutsFile);
+  layoutButton(row, "Save preset", exportLayoutsFile);
+  layoutButton(row, "Load preset", pickLayoutsFile);
+
+  presetStatusEl = createDiv("").parent(panelEl);
+  presetStatusEl.addClass("status");
 }
 
 function layoutButton(row, label, action) {
@@ -2571,7 +2715,7 @@ function layoutButton(row, label, action) {
 async function runLayoutAction(action) {
   if (layoutBusy) return;
   if (exportingFrames) {
-    statusEl.html("Layouts can't be changed during an export.");
+    presetStatusEl.html("Layouts can't be changed during an export.");
     return;
   }
   layoutBusy = true;
@@ -2579,7 +2723,7 @@ async function runLayoutAction(action) {
     await action();
   } catch (err) {
     console.error(err);
-    statusEl.html(`Layout action failed: ${err && err.message ? err.message : err}`);
+    presetStatusEl.html(`Layout action failed: ${err && err.message ? err.message : err}`);
   } finally {
     layoutBusy = false;
   }
@@ -2650,19 +2794,19 @@ async function storeLayout(list, name, index) {
   writeLayouts(list);
   refreshLayoutList(name);
   cleanUpLayoutFonts();
-  statusEl.html(`Saved layout "${name}".`);
+  presetStatusEl.html(`Saved layout "${name}".`);
 }
 
 async function openSelectedLayout() {
   const name = selectedLayoutName();
   const entry = name && readLayouts().find((L) => L.name === name);
   if (!entry) {
-    statusEl.html("Save a layout first, then choose it in the list to open it.");
+    presetStatusEl.html("Save a layout first, then choose it in the list to open it.");
     return;
   }
-  statusEl.html(`Opening layout "${name}" ...`);
+  presetStatusEl.html(`Opening layout "${name}" ...`);
   const note = await applyLayout(entry.settings);
-  statusEl.html(`Opened layout "${name}".${note}`);
+  presetStatusEl.html(`Opened preset "${name}".${note}`);
 }
 
 async function renameSelectedLayout() {
@@ -2672,7 +2816,7 @@ async function renameSelectedLayout() {
   const newName = askLayoutName(`New name for "${name}":`, name);
   if (!newName || newName === name) return;
   if (list.some((L) => L.name === newName)) {
-    statusEl.html(`A layout called "${newName}" already exists. Choose another name.`);
+    presetStatusEl.html(`A layout called "${newName}" already exists. Choose another name.`);
     return;
   }
   const entry = list.find((L) => L.name === name);
@@ -2680,7 +2824,7 @@ async function renameSelectedLayout() {
   entry.name = newName;
   writeLayouts(list);
   refreshLayoutList(newName);
-  statusEl.html(`Renamed "${name}" to "${newName}".`);
+  presetStatusEl.html(`Renamed "${name}" to "${newName}".`);
 }
 
 async function deleteSelectedLayout() {
@@ -2690,14 +2834,14 @@ async function deleteSelectedLayout() {
   writeLayouts(readLayouts().filter((L) => L.name !== name));
   refreshLayoutList();
   cleanUpLayoutFonts();
-  statusEl.html(`Deleted layout "${name}".`);
+  presetStatusEl.html(`Deleted layout "${name}".`);
 }
 
 // All layouts and the local fonts they use, in one .json file:
 async function exportLayoutsFile() {
   const list = readLayouts();
   if (!list.length) {
-    statusEl.html("There are no layouts to export yet.");
+    presetStatusEl.html("There are no layouts to export yet.");
     return;
   }
   const fonts = {};
@@ -2714,7 +2858,7 @@ async function exportLayoutsFile() {
   a.download = `mbz34-layouts-${stamp}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
-  statusEl.html(`Exported ${list.length} ${list.length === 1 ? "layout" : "layouts"} to a .json file.`);
+  presetStatusEl.html(`Exported ${list.length} ${list.length === 1 ? "layout" : "layouts"} to a .json file.`);
 }
 
 // The file picker isn't awaited (a cancelled picker never reports back); the import runs
@@ -2735,11 +2879,11 @@ async function importLayoutsFile(file) {
   try {
     data = JSON.parse(await file.text());
   } catch (e) {
-    statusEl.html(`"${file.name}" isn't a layouts file.`);
+    presetStatusEl.html(`"${file.name}" isn't a layouts file.`);
     return;
   }
   if (!data || data.app !== "mbz34-layouts" || !Array.isArray(data.layouts)) {
-    statusEl.html(`"${file.name}" isn't a layouts file from this tool.`);
+    presetStatusEl.html(`"${file.name}" isn't a layouts file from this tool.`);
     return;
   }
   const fonts = data.fonts && typeof data.fonts === "object" ? data.fonts : {};
@@ -2757,7 +2901,7 @@ async function importLayoutsFile(file) {
   writeLayouts(list);
   refreshLayoutList();
   cleanUpLayoutFonts();
-  statusEl.html(`Imported ${added} ${added === 1 ? "layout" : "layouts"} from "${file.name}".`);
+  presetStatusEl.html(`Imported ${added} ${added === 1 ? "layout" : "layouts"} from "${file.name}".`);
 }
 
 // Storage:
@@ -2800,6 +2944,7 @@ async function collectLayout() {
     margins: { ...margins },
     grid: { ...grid },
     guides: guides.map((g) => ({ ...g })),
+    guidesShow,
     activeGuideIndex,
   };
 }
@@ -2874,6 +3019,7 @@ async function applyLayout(s) {
       if (b.id) usedIds.add(b.id);
 
       if (!(b.align in ALIGN_SHIFT)) b.align = "left";
+      if (!(b.valign in VALIGN_SHIFT)) b.valign = "top";
 
       // Axis values for the font that is loaded now, kept inside its ranges:
       applyDefaultAxesToBox(b);
@@ -2930,6 +3076,8 @@ async function applyLayout(s) {
     nextGuideId = maxGuideId + 1;
     activeGuideIndex = Math.round(num(s.activeGuideIndex, 0, 0, Math.max(0, guides.length - 1)));
   }
+  // Presets from before the section switch existed: on if any of their guide lines was shown.
+  guidesShow = bool(s.guidesShow, guides.some((gd) => gd.show));
 
   // 6. Controls:
   buildGuidesControls();
